@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>نظام التحميل الميداني – V2.1</title>
+
+<style>
+body {
+    font-family: Tahoma, Arial;
+    margin: 0;
+    background: #f2f2f2;
+    direction: rtl;
+}
+
+header {
+    position: sticky;
+    top: 0;
+    background: #0d47a1;
+    color: #fff;
+    padding: 12px;
+    text-align: center;
+    z-index: 1000;
+}
+
+.main {
+    padding: 10px;
+    padding-bottom: 90px;
+}
+
+.card {
+    background: #fff;
+    padding: 10px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+}
+
+button {
+    padding: 10px;
+    margin: 3px;
+    font-size: 14px;
+}
+
+input {
+    width: 100%;
+    padding: 6px;
+    font-size: 16px;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8px;
+}
+
+th, td {
+    border: 1px solid #ccc;
+    padding: 6px;
+    text-align: center;
+}
+
+.footer {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #fff;
+    border-top: 1px solid #ccc;
+    padding: 8px;
+    text-align: center;
+}
+
+.small {
+    font-size: 12px;
+    color: #555;
+}
+</style>
+</head>
+
+<body>
+
+<header id="header">🟢 يتم الحفظ تلقائيًا</header>
+<div class="main" id="app"></div>
+<div class="footer" id="footer"></div>
+
+<script>
+const LocalStore = {
+  saveSessions() {
+    localStorage.setItem("sessions", JSON.stringify(sessions));
+  },
+  loadSessions() {
+    const data = localStorage.getItem("sessions");
+    return data ? JSON.parse(data) : [];
+  },
+  saveQueue(queue) {
+    localStorage.setItem("syncQueue", JSON.stringify(queue));
+  },
+  loadQueue() {
+    const q = localStorage.getItem("syncQueue");
+    return q ? JSON.parse(q) : [];
+  }
+};
+function queueAction(action) {
+  syncQueue.push({
+    id: Date.now(),
+    action,
+    createdAt: new Date().toISOString()
+  });
+  LocalStore.saveQueue(syncQueue);
+}
+let page = "home";
+let sessions = LocalStore.loadSessions();
+let syncQueue = LocalStore.loadQueue();
+let current = null;
+
+/* ================= أدوات ================= */
+
+function generateLoadCode() {
+    const d = new Date();
+    return "L-" + d.getHours().toString().padStart(2,"0")
+           + d.getMinutes().toString().padStart(2,"0");
+}
+
+function formatTime(t) {
+    if (!t) return "-";
+    const d = (t instanceof Date) ? t : new Date(t);
+    return d.getHours().toString().padStart(2,"0") + ":" +
+           d.getMinutes().toString().padStart(2,"0");
+}
+
+/* أرقام عربية → إنجليزية */
+function normalizeNumber(value) {
+    if (!value) return value;
+    const map = { "٠":"0","١":"1","٢":"2","٣":"3","٤":"4","٥":"5","٦":"6","٧":"7","٨":"8","٩":"9" };
+    return value.toString().replace(/[٠-٩]/g, d => map[d]);
+}
+
+
+/* ================= Render ================= */
+
+function render() {
+    const app = document.getElementById("app");
+    const header = document.getElementById("header");
+    const footer = document.getElementById("footer");
+
+    app.innerHTML = "";
+    footer.innerHTML = "";
+
+    if (page === "home") {
+        header.innerText = "جلسات التحميل | 🟢 حفظ تلقائي";
+
+        app.innerHTML += `
+            <div class="card">
+                <button onclick="addSession()">➕ إنشاء جلسة تحميل</button>
+            </div>
+        `;
+
+        sessions.forEach((s, i) => {
+            app.innerHTML += `
+                <div class="card">
+                    <b>🚚 السائق:</b> ${s.driver}<br>
+                    <b>🆔 الرمز:</b> ${s.loadCode}<br>
+                    <span class="small">الحالة: ${s.status}</span><br><br>
+                    <button onclick="openLoad(${i})">تحميل فعلي</button>
+                    <button onclick="openReturn(${i})">جرد راجع</button>
+                </div>
+            `;
+        });
+    }
+
+    if (page === "load") {
+        const s = sessions[current];
+        header.innerText = `التحميل الفعلي – ${s.driver}`;
+
+        app.innerHTML += `
+            <div class="card">
+                🆔 ${s.loadCode}<br>
+                ⏱️ بداية: ${formatTime(s.loadStart)}
+            </div>
+        `;
+
+        renderLoadTable();
+
+        footer.innerHTML = `
+            <button onclick="addLoadItem()">➕ إضافة صنف</button>
+            <button onclick="finishLoad()">💾 حفظ</button>
+            <button onclick="goHome()">⬅️ رجوع</button>
+        `;
+    }
+
+    if (page === "return") {
+        const s = sessions[current];
+        header.innerText = `جرد بضاعة راجعة – ${s.driver}`;
+
+        app.innerHTML += `
+            <div class="card">
+                🆔 ${s.loadCode}<br>
+                ⏱️ ${formatTime(s.loadStart)} → ${formatTime(s.loadEnd)}
+            </div>
+        `;
+
+        renderReturnTable();
+
+        footer.innerHTML = `
+            <button onclick="addReturnItem()">➕ صنف راجع</button>
+            <button onclick="evaluateRoute()">📊 تقييم المسار</button>
+            <button onclick="goHome()">⬅️ رجوع</button>
+        `;
+    }
+}
+
+/* ================= التحميل ================= */
+
+function renderLoadTable() {
+    const app = document.getElementById("app");
+    let html = `
+    <table>
+        <tr>
+            <th>الكمية</th>
+            <th>الصنف (مختصر)</th>
+            <th>% مساحة</th>
+        </tr>
+    `;
+
+    sessions[current].loaded.forEach((p, i) => {
+        html += `
+        <tr>
+            <td><input inputmode="numeric" value="${p.qty}"
+                oninput="updateLoadItem(${i}, 'qty', this.value)"></td>
+            <td><input value="${p.name}"
+                oninput="updateLoadItem(${i}, 'name', this.value)"></td>
+            <td><input inputmode="numeric" value="${p.percent}"
+                oninput="updateLoadItem(${i}, 'percent', this.value)"></td>
+        </tr>`;
+    });
+
+    html += "</table>";
+    app.innerHTML += html;
+}
+
+function updateLoadItem(i, field, value) {
+    sessions[current].loaded[i][field] = normalizeNumber(value);
+    LocalStore.saveSessions();
+}
+
+function addReturn() {
+    sessions[current].returned.push({
+        qty: "",
+        name: "",
+        note: ""
+    });
+    LocalStore.saveSessions();
+    render();
+}
+
+function updateReturn(i, field, value) {
+    sessions[current].returned[i][field] =
+        field === "qty" ? normalizeNumber(value) : value;
+
+    LocalStore.saveSessions();
+}
+
+function removeReturn(i) {
+    sessions[current].returned.splice(i, 1);
+    LocalStore.saveSessions();
+    render();
+}
+
+function addLoadItem() {
+    sessions[current].loaded.push({ name:"", qty:"", percent:"" });
+    LocalStore.saveSessions();
+    render();
+}
+
+function finishLoad() {
+    sessions[current].loadEnd = new Date();
+    sessions[current].status = "LOADED";
+    LocalStore.saveSessions();
+    alert("تم حفظ التحميل");
+    goHome();
+}
+
+/* ================= الجرد ================= */
+
+function renderReturnTable() {
+    const app = document.getElementById("app");
+    const s = sessions[current];
+
+    const availableItems = getLastLoadedItemsForDriver(s.driver);
+
+    let html = `
+    <h3>جرد بضاعة راجعة</h3>
+
+    <table>
+        <tr>
+            <th>الكمية</th>
+            <th>الصنف</th>
+            <th>ملاحظة</th>
+            <th></th>
+        </tr>
+    `;
+
+    s.returned.forEach((p, i) => {
+        html += `
+        <tr>
+            <td>
+                <input inputmode="numeric"
+                    value="${p.qty || ""}"
+                    oninput="updateReturn(${i}, 'qty', this.value)">
+            </td>
+
+            <td>
+                <input list="returnList"
+                    value="${p.name || ""}"
+                    oninput="updateReturn(${i}, 'name', this.value)">
+            </td>
+
+            <td>
+                <input
+                    value="${p.note || ""}"
+                    oninput="updateReturn(${i}, 'note', this.value)">
+            </td>
+
+            <td>
+                <button onclick="removeReturn(${i})">✕</button>
+            </td>
+        </tr>`;
+    });
+
+    html += `
+    </table>
+
+    <datalist id="returnList">
+        ${availableItems.map(n => `<option value="${n}">`).join("")}
+    </datalist>
+
+    <button onclick="addReturn()">+ إضافة صنف راجع</button>
+    `;
+
+    app.innerHTML += html;
+}
+
+function getLastLoadedItemsForDriver(driverName) {
+    const driverSessions = sessions
+        .filter(s => s.driver === driverName && s.loaded.length > 0);
+
+    if (driverSessions.length === 0) return [];
+
+    const lastSession = driverSessions[driverSessions.length - 1];
+
+return lastSession.loaded
+    .map(p => p.name)
+    .filter(n => n && n.trim() !== "");
+}
+
+/* ================= تقييم ================= */
+
+function evaluateRoute() {
+    sessions[current].status = "EVALUATED";
+    LocalStore.saveSessions();
+    alert("تم تقييم المسار (مبدئي)");
+}
+
+/* ================= جلسات ================= */
+
+async function addSession() {
+  const driver = prompt("اسم السائق:");
+  if (!driver) return;
+
+  const session = {
+    localId: crypto.randomUUID(),
+    driver,
+    loadCode: generateLoadCode(),
+    loadStart: new Date(),
+    loadEnd: null,
+    status: "LOADING",
+    loaded: [{ name:"", qty:"", percent:"" }],
+    returned: [],
+    synced: false
+  };
+
+  sessions.push(session);
+  LocalStore.saveSessions();
+
+  queueAction({
+    type: "CREATE_SESSION",
+    payload: session
+  });
+
+  render();
+}
+
+async function syncNow() {
+  if (!navigator.onLine || syncQueue.length === 0) return;
+
+  for (let i = 0; i < syncQueue.length; i++) {
+    const item = syncQueue[i];
+
+    try {
+      if (item.action.type === "CREATE_SESSION") {
+        await fetch("http://YOUR_SERVER/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            driver_name: item.action.payload.driver
+          })
+        });
+      }
+
+      syncQueue.splice(i, 1);
+      i--;
+    } catch (e) {
+      console.log("⏳ Sync pending...");
+      break;
+    }
+  }
+
+  LocalStore.saveQueue(syncQueue);
+}
+
+function openLoad(i){ current=i; page="load"; render(); }
+function openReturn(i){ current=i; page="return"; render(); }
+function goHome(){ page="home"; render(); }
+window.addEventListener("online", () => {
+  console.log("🌐 Internet restored, syncing...");
+  syncNow();
+});
+
+setInterval(syncNow, 15000);
+/* ================= تشغيل ================= */
+
+render();
+</script>
+
+</body>
+</html>
+
